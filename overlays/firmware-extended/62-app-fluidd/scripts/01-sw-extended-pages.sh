@@ -18,6 +18,9 @@ SW="$ROOTFS_DIR/home/lava/fluidd/sw.js"
 [[ "$(grep -o -F 'denylist:[' "$SW" | wc -l)" -eq 1 ]] || { echo "ERROR: service worker denylist not found once in $SW"; exit 1; }
 sed -i 's#denylist:\[#&/^\\/(firmware-config|screen|filament|https-check|multiace|detect-http)(\\/|$)/,#' "$SW"
 
+# Ask which filament each tool uses when starting a print, like the touchscreen
+inject_print_map.sh "$ROOTFS_DIR/home/lava/fluidd/index.html"
+
 # A new revision for each firmware build: the service worker keeps serving its
 # cached index.html until the revision changes, so browsers fetch it again after
 # an upgrade, with what nginx injects into it.
