@@ -17,6 +17,9 @@ SW="$ROOTFS_DIR/home/lava/fluidd/sw.js"
 # index.html with it, so an update that drops that rule stops the build.
 [[ "$(grep -o -F '(index\\.html)?(\\?|$)' "$SW" | wc -l)" -eq 1 ]] || { echo "ERROR: service worker allowlist not found once in $SW"; exit 1; }
 
+# Ask which filament each tool uses when starting a print, like the touchscreen
+inject_print_map.sh "$ROOTFS_DIR/home/lava/fluidd/index.html"
+
 # A new revision for each firmware build: the service worker keeps serving its
 # cached index.html until the revision changes, so browsers fetch it again after
 # an upgrade, with what nginx injects into it.
