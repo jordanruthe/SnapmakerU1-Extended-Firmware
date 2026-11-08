@@ -21,6 +21,9 @@ sed -i 's#denylist:\[#&/^\\/(firmware-config|screen|filament|https-check|multiac
 # Ask which filament each tool uses when starting a print, like the touchscreen
 inject_print_map.sh "$ROOTFS_DIR/home/lava/fluidd/index.html"
 
+# Mirror the login token into a cookie so the protected camera streams load
+inject_auth_cookie.sh "$ROOTFS_DIR/home/lava/fluidd/index.html"
+
 # A new revision for each firmware build: the service worker keeps serving its
 # cached index.html until the revision changes, so browsers fetch it again after
 # an upgrade, with what nginx injects into it.
