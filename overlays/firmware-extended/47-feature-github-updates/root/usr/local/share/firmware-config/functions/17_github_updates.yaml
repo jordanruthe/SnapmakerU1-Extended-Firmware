@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-PackageHomePage: https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware
+# SPDX-FileCopyrightText: Copyright (c) 2026 @paxx12
+
+status:
+  github_updates:
+    title: Firmware Updates
+    if:
+      - test -s /etc/FIRMWARE_RELEASE_TAG
+      - grep -q '^https://github\.com/' /etc/FIRMWARE_SOURCE_URL
+    items:
+      - label: Installed Build
+        cmd: cat /etc/BUILD_VERSION
+      - label: Last Check
+        cmd: |
+          f=/userdata/extended/github-update/status
+          if [ "$(head -n1 $f 2>/dev/null)" = "$(cat /etc/BUILD_VERSION)" ]; then sed -n 2p $f; else echo "not checked yet"; fi
+      - label: Update Available
+        cmd: |
+          f=/userdata/extended/github-update/status
+          if [ "$(head -n1 $f 2>/dev/null)" = "$(cat /etc/BUILD_VERSION)" ]; then sed -n 3p $f; else echo "unknown"; fi
+
+settings:
+  integrations:
+    items:
+      github-update-check:
+        label: Automatic Update Check
+        description: How often the printer asks GitHub for a newer build. Updates are never installed automatically.
+        help_url: https://snapmakeru1-extended-firmware.pages.dev/firmware_upgrade#github-update-checks
+        if:
+          - test -s /etc/FIRMWARE_RELEASE_TAG
+          - grep -q '^https://github\.com/' /etc/FIRMWARE_SOURCE_URL
+        get_cmd:
+          - /usr/local/bin/extended-config.py
+          - get
+          - /home/lava/printer_data/config/extended/extended2.cfg
+          - updates
+          - github_check
+          - daily
+        options:
+          "daily":
+            label: Daily
+            cmd:
+              - /usr/local/bin/extended-config.py
+              - add
+              - /home/lava/printer_data/config/extended/extended2.cfg
+              - updates
+              - github_check
+              - "daily"
+          "6h":
+            label: Every 6 hours
+            cmd:
+              - /usr/local/bin/extended-config.py
+              - add
+              - /home/lava/printer_data/config/extended/extended2.cfg
+              - updates
+              - github_check
+              - "6h"
+          "disabled":
+            label: Disabled
+            cmd:
+              - /usr/local/bin/extended-config.py
+              - add
+              - /home/lava/printer_data/config/extended/extended2.cfg
+              - updates
+              - github_check
+              - "disabled"
+        default: daily
+
+quick_actions:
+  upgrades:
+    label: Upgrades
+    items:
+      github-update-check-now:
+        label: Check for Updates
+        description: Ask GitHub for a newer build of this firmware and show what changed.
+        if:
+          - test -s /etc/FIRMWARE_RELEASE_TAG
+          - grep -q '^https://github\.com/' /etc/FIRMWARE_SOURCE_URL
+        cmd:
+          - /usr/local/sbin/github-update
+          - check
+        message: "Checking for updates..."

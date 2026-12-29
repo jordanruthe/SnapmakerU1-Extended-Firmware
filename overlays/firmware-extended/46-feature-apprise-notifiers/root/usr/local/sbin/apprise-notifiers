@@ -10,6 +10,8 @@
 #                                     $APPRISE_URL and $APPRISE_EVENTS
 #   apprise-notifiers remove          removes $APPRISE_NAME
 #   apprise-notifiers test [name]     sends a test to one or every notifier
+#   apprise-notifiers send [sent...]  sends $APPRISE_TITLE and $APPRISE_BODY to
+#                                     every notifier not named
 #
 # The URL holds credentials. It comes from the environment, and nothing here
 # prints it. Only CONFIG is written; notifiers in other files are left alone.
@@ -257,15 +259,14 @@ def load_apprise(url):
     return obj
 
 
-def send_test(name, options, logs):
+def send_one(options, logs, title, body):
     """None when sent, else why not"""
     url = ""
     try:
         url = render_url(options.get("url", ""))
         obj = load_apprise(url)
         del logs.messages[:]
-        if obj.notify(title="Test notification",
-                      body=f"Test from your printer for notifier {name}"):
+        if obj.notify(title=title, body=body):
             return None
     except Error as e:
         return str(e)
@@ -349,7 +350,26 @@ def cmd_test(name=None):
     failed = 0
     for n, options in notifiers.items():
         print(f"Sending a test to {n} ({service(options)})...", flush=True)
-        reason = send_test(n, options, logs)
+        reason = send_one(options, logs, "Test notification",
+                          f"Test from your printer for notifier {n}")
+        if reason:
+            failed += 1
+            print(f"FAILED: {n}: {reason}", flush=True)
+        else:
+            print(f"Sent: {n}", flush=True)
+    return 1 if failed else 0
+
+
+def cmd_send(sent):
+    title = os.environ.get("APPRISE_TITLE", "")
+    body = os.environ.get("APPRISE_BODY", "")
+    if not body:
+        raise Error("no message given")
+    notifiers = {n: o for n, o in read_config().items() if n not in sent}
+    logs = capture_logs()
+    failed = 0
+    for n, options in notifiers.items():
+        reason = send_one(options, logs, title, body)
         if reason:
             failed += 1
             print(f"FAILED: {n}: {reason}", flush=True)
@@ -390,9 +410,11 @@ def main(argv):
             cmd_remove()
         elif cmd == "test":
             return cmd_test(argv[2] if len(argv) > 2 else None)
+        elif cmd == "send":
+            return cmd_send(argv[2:])
         else:
             raise Error("usage: apprise-notifiers "
-                        "{list-line|configured|add|remove|test [name]}")
+                        "{list-line|configured|add|remove|test [name]|send}")
     except Error as e:
         print(f"ERROR: {e}")
         return 1

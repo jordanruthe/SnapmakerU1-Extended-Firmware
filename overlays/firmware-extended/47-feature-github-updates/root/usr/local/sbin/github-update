@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-PackageHomePage: https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware
+# SPDX-FileCopyrightText: Copyright (c) 2026 @paxx12
+
+# Check the GitHub release this image was built to follow for a newer build.
+#   github-update check       check now and print the result
+#   github-update scheduled   quiet; checks when the configured interval is over
+#
+# Nothing is installed here. An update is written to the two files that
+# "Install Firmware Upgrade" in firmware-config reads.
+
+import calendar
+import configparser
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import syslog
+import tempfile
+import time
+import urllib.parse
+
+API = "https://api.github.com"
+TAG_FILE = "/etc/FIRMWARE_RELEASE_TAG"
+SOURCE_FILE = "/etc/FIRMWARE_SOURCE_URL"
+BUILD_TIME_FILE = "/etc/FIRMWARE_BUILD_TIME"
+PROFILE_FILE = "/etc/BUILD_PROFILE"
+VERSION_FILES = ("/etc/BUILD_VERSION", "/etc/FULLVERSION")
+EXTENDED_CFG = "/home/lava/printer_data/config/extended/extended2.cfg"
+# Survives reboots and upgrades
+STATE_DIR = "/userdata/extended/github-update"
+# Set once a check succeeded since boot
+BOOT_MARK = "/tmp/.github-update-checked"
+LATEST_JSON = "/tmp/.firmware-upgrade-latest.json"
+DESC_JSON = "/tmp/.firmware-upgrade-latest-desc.json"
+APPRISE = "/usr/local/sbin/apprise-notifiers"
+SOURCE = "github-update"  # marks the pending upgrade files written here
+INTERVALS = {"daily": 24 * 3600, "6h": 6 * 3600, "disabled": None}
+
+
+class Error(Exception):
+    """The check could not be completed; a pending result stays as it is"""
+
+
+class BadAsset(Error):
+    """The release offers a file that must not be installed"""
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def read_json(path):
+    try:
+        data = json.loads(read(path))
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_file(path, text):
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def repository():
+    """(owner, repo) of the build, or None when the image follows no release"""
+    match = re.fullmatch(r"https://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?/?",
+                         read(SOURCE_FILE))
+    return match.groups() if match and read(TAG_FILE) else None
+
+
+def fetch_release(owner, repo, tag):
+    url = (f"{API}/repos/{owner}/{repo}/releases/tags/"
+           f"{urllib.parse.quote(tag, safe='')}")
+    try:
+        out = subprocess.run(
+            ["curl", "-sS", "-L", "--connect-timeout", "10", "--max-time", "30",
+             "--max-filesize", "2000000", "-A", "u1-firmware-update-check",
+             "-H", "Accept: application/vnd.github+json",
+             "-w", "\n%{http_code}", url],
+            capture_output=True, timeout=40)
+    except (OSError, subprocess.TimeoutExpired):
+        raise Error("cannot run the request to GitHub")
+    if out.returncode != 0:
+        raise Error("cannot reach GitHub (offline, or the printer clock is wrong)")
+    body, _, status = out.stdout.decode("utf-8", "replace").rpartition("\n")
+    if status in ("403", "429"):
+        raise Error("GitHub rate limit reached, try again later")
+    if status == "404":
+        raise Error(f"no release at tag {tag}. It may be being replaced, "
+                    "try again later")
+    if status != "200":
+        raise Error(f"GitHub answered with HTTP {status}")
+    try:
+        release = json.loads(body)
+    except ValueError:
+        release = None
+    if not isinstance(release, dict) or not isinstance(release.get("assets"), list):
+        raise Error("GitHub sent an unexpected answer")
+    return release
+
+
+def find_asset(release, profile):
+    """(asset, version) for exactly this build profile, or None"""
+    pattern = rf"U1_{re.escape(profile)}_([0-9][\w.+-]*)_upgrade\.bin"
+    found = []
+    for asset in release["assets"]:
+        if not isinstance(asset, dict) or asset.get("state", "uploaded") != "uploaded":
+            continue
+        match = re.fullmatch(pattern, str(asset.get("name")))
+        if match:
+            found.append((asset, match.group(1)))
+    return max(found, key=lambda f: asset_time(f[0]), default=None)
+
+
+def asset_time(asset):
+    for key in ("updated_at", "created_at"):
+        try:
+            return calendar.timegm(
+                time.strptime(str(asset.get(key)), "%Y-%m-%dT%H:%M:%SZ"))
+        except ValueError:
+            pass
+    return 0
+
+
+def validate(asset, owner, repo):
+    url = str(asset.get("browser_download_url"))
+    parts = urllib.parse.urlsplit(url)
+    prefix = f"/{owner}/{repo}/releases/download/".lower()
+    if (parts.scheme != "https" or parts.netloc != "github.com"
+            or not parts.path.lower().startswith(prefix)
+            or ".." in urllib.parse.unquote(parts.path)):
+        raise BadAsset("the download URL does not belong to the repository")
+    digest = re.fullmatch(r"sha256:([0-9a-f]{64})", str(asset.get("digest")))
+    if not digest:
+        raise BadAsset("the release asset has no SHA256 digest")
+    size = asset.get("size")
+    if type(size) is not int or size <= 0:
+        raise BadAsset("the release asset has no size")
+    return url, digest.group(1), size
+
+
+def recent_changes(body):
+    """The list under "## Recent merges" in the release notes"""
+    changes, inside = [], False
+    for line in str(body or "").splitlines():
+        if line.startswith("## "):
+            inside = line.lower().startswith("## recent")
+        elif inside and line.startswith("- "):
+            changes.append("".join(c for c in line[2:] if c.isprintable())[:200])
+    return changes[:20]
+
+
+def check():
+    """The result of one check. Raises Error."""
+    owner, repo = repository()
+    profile = read(PROFILE_FILE)
+    installed = [read(path) for path in VERSION_FILES]
+    result = {"installed": installed[0] or "unknown"}
+    release = fetch_release(owner, repo, read(TAG_FILE))
+    found = find_asset(release, profile)
+    if not found:
+        return {**result, "outcome": "no_asset",
+                "message": f"no build for profile {profile or 'unknown'} "
+                           "in the release"}
+    asset, version = found
+    result["version"] = version
+    if version in installed:
+        return {**result, "outcome": "current", "message": "up to date"}
+    build_time = read(BUILD_TIME_FILE)
+    if build_time.isdigit() and 0 < asset_time(asset) <= int(build_time):
+        return {**result, "outcome": "newer",
+                "message": f"installed build is newer than the release ({version})"}
+    url, sha256, size = validate(asset, owner, repo)
+    date = time.strftime("%Y-%m-%d %H:%M", time.localtime(asset_time(asset)))
+    return {**result, "outcome": "available",
+            "message": f"update available: {version}",
+            "url": url, "sha256": sha256, "size": size, "date": date,
+            "name": asset["name"], "changes": recent_changes(release.get("body"))}
+
+
+def foreign_pending():
+    """True when the upstream mirror check left a result"""
+    return os.path.exists(LATEST_JSON) and read_json(LATEST_JSON).get("source") != SOURCE
+
+
+def remove_pending():
+    if read_json(LATEST_JSON).get("source") == SOURCE:
+        for path in (LATEST_JSON, DESC_JSON):
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+
+
+def write_pending(result):
+    """The files in the format of the upstream mirror check"""
+    write_file(DESC_JSON, json.dumps({
+        "name": result["name"], "fullversion": result["version"],
+        "size": result["size"], "sha256": result["sha256"],
+        "release_notes": {"en-GB": result["changes"]}}))
+    write_file(LATEST_JSON, json.dumps({
+        "code": 200, "source": SOURCE,
+        "data": {"url": result["url"], "note": ""}}))
+
+
+def run_check(state):
+    """Check, update the pending files and the state. Returns the result."""
+    now = int(time.time())
+    try:
+        result = check()
+    except Exception as e:
+        reason = str(e) if isinstance(e, Error) else type(e).__name__
+        result = {"outcome": "error", "message": f"check failed: {reason}",
+                  "installed": read(VERSION_FILES[0]) or "unknown"}
+        if isinstance(e, BadAsset):
+            remove_pending()
+            state.pop("available", None)
+    else:
+        state["success"] = now
+        if result["outcome"] == "available":
+            state["available"] = result["version"]
+            if not foreign_pending():
+                write_pending(result)
+        else:
+            state.pop("available", None)
+            remove_pending()
+        write_file(BOOT_MARK, "")
+    save_state(state, result, now)
+    return result
+
+
+def save_state(state, result, now):
+    write_file(f"{STATE_DIR}/state.json", json.dumps(state))
+    # Read by the firmware-config status page without starting Python. The
+    # first line ties it to the installed build.
+    available = state.get("available")
+    write_file(f"{STATE_DIR}/status", "\n".join([
+        result["installed"],
+        f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(now))}, {result['message']}",
+        f"yes, {available}" if available and available != result["installed"] else "no",
+    ]) + "\n")
+
+
+def notify(state, result):
+    """Tell the Apprise notifiers about a version, once. Names that already
+    got it are skipped when a failed send is retried."""
+    sent = state.get("notified") or {}
+    if sent.get("version") != result["version"]:
+        sent = {"version": result["version"], "names": [], "done": False}
+    if sent["done"] or not os.access(APPRISE, os.X_OK):
+        return
+    env = {**os.environ,
+           "APPRISE_TITLE": "Firmware update available",
+           "APPRISE_BODY": f"{result['version']} is available for your printer "
+                           f"(installed: {result['installed']}). Install it from "
+                           "firmware-config."}
+    try:
+        out = subprocess.run([APPRISE, "send", *sent["names"]], env=env,
+                             capture_output=True, text=True, timeout=180)
+    except (OSError, subprocess.TimeoutExpired):
+        syslog.syslog("notification failed")
+        return
+    sent["names"] += re.findall(r"^Sent: (\S+)$", out.stdout, re.MULTILINE)
+    sent["done"] = out.returncode == 0 and bool(sent["names"])
+    if out.returncode != 0:
+        syslog.syslog(f"notification failed: {out.stdout.strip()[:500]}")
+    state["notified"] = sent
+    write_file(f"{STATE_DIR}/state.json", json.dumps(state))
+
+
+def schedule():
+    parser = configparser.ConfigParser()
+    try:
+        parser.read(EXTENDED_CFG)
+        value = parser.get("updates", "github_check", fallback="daily").strip()
+    except (configparser.Error, UnicodeDecodeError):
+        value = "daily"
+    return value if value in INTERVALS else "daily"
+
+
+def due(state):
+    interval = INTERVALS[schedule()]
+    if interval is None:
+        return False
+    if not os.path.exists(BOOT_MARK):
+        return True  # also restores the Install action after a reboot
+    last = state.get("success", 0)
+    # cron starts a few seconds apart; a time in the future means the clock moved
+    return not 0 <= time.time() - last < interval - 600
+
+
+def print_result(result):
+    print(f"Installed: {result['installed']}")
+    if result["outcome"] != "available":
+        print(result["message"][0].upper() + result["message"][1:])
+        return
+    print()
+    print(f"Update available: {result['version']}")
+    print(f"Built: {result['date']}")
+    print(f"Size: {result['size'] // 1024 // 1024} MB")
+    if result["changes"]:
+        print("\nRecent changes:")
+        for change in result["changes"]:
+            print(f"  - {change}")
+    print()
+    if foreign_pending():
+        print("A result of the firmware upgrade channel check is pending, so "
+              "this update was not staged. Reboot and check again to install it.")
+    else:
+        print('Use "Install Firmware Upgrade" to download and install it.')
+
+
+def main(argv):
+    command = argv[1] if len(argv) == 2 else ""
+    if command not in ("check", "scheduled"):
+        print("usage: github-update {check|scheduled}")
+        return 1
+    if not repository():
+        if command == "check":
+            print("ERROR: This build does not follow a GitHub release.")
+            return 1
+        return 0
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(f"{STATE_DIR}/lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = read_json(f"{STATE_DIR}/state.json")
+        if command == "scheduled":
+            if not due(state):
+                return 0
+            result = run_check(state)
+            if result["outcome"] == "available":
+                notify(state, result)
+            return 0
+        print("Checking GitHub for a newer build...", flush=True)
+        result = run_check(state)
+        print_result(result)
+        return 1 if result["outcome"] == "error" else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv))
+    except Exception as e:
+        print(f"ERROR: {type(e).__name__}: {e}")
+        sys.exit(1)

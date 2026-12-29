@@ -22,3 +22,4 @@ both versions of it are kept.
 - One `if` condition for firmware-config entries, with config checks and `any`/`all` ([docs](docs/development.md#firmware-config-functions))
 - LAN security: login or API key for the web interface and camera, localhost-only Moonraker/MQTT, key-only SSH, and Snapmaker cloud blocked ([docs](docs/lan_security.md))
 - Apprise notifiers added, removed and tested from firmware-config ([docs](docs/notifications.md#apprise-notifiers))
+- Checks the fork's GitHub release for a newer build, with a manual install from firmware-config ([docs](docs/firmware_upgrade.md#github-update-checks))

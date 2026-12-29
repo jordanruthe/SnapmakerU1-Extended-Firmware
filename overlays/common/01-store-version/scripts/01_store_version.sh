@@ -36,6 +36,12 @@ if [[ -n "$FIRMWARE_SOURCE_URL" ]]; then
   echo "$FIRMWARE_SOURCE_URL" > "$ROOTFS_DIR/etc/FIRMWARE_SOURCE_URL"
 fi
 
+# GitHub release this image checks for newer builds, and when it was built
+if [[ -n "$FIRMWARE_RELEASE_TAG" ]]; then
+  echo "$FIRMWARE_RELEASE_TAG" > "$ROOTFS_DIR/etc/FIRMWARE_RELEASE_TAG"
+  date +%s > "$ROOTFS_DIR/etc/FIRMWARE_BUILD_TIME"
+fi
+
 # Upgrade mirror endpoint. Images without it have firmware upgrades disabled
 if [[ -n "$FIRMWARE_UPGRADE_URL" ]]; then
   echo "$FIRMWARE_UPGRADE_URL" > "$ROOTFS_DIR/etc/FIRMWARE_UPGRADE_URL"

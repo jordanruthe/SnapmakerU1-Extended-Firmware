@@ -92,6 +92,54 @@ locally before any network I/O happens.
 See [`overlays/firmware-extended/40-feature-upgrade-firmware`](https://github.com/paxx12/SnapmakerU1/tree/main/overlays/firmware-extended/40-feature-upgrade-firmware)
 for the implementation.
 
+## GitHub update checks
+
+Builds that follow a GitHub release, such as the `rolling-custom` builds of a
+fork, check that release for a newer build. Nothing is installed automatically.
+
+The first build with this feature has to be installed by hand, for example
+with **Firmware Upgrade (Upload)** in Firmware Config. An image checks only when
+it contains these files, written at build time:
+
+| File | Content |
+|------|---------|
+| `/etc/FIRMWARE_SOURCE_URL` | the repository, from `FIRMWARE_SOURCE_URL` |
+| `/etc/FIRMWARE_RELEASE_TAG` | the release tag, from `FIRMWARE_RELEASE_TAG` |
+| `/etc/FIRMWARE_BUILD_TIME` | when the image was built |
+
+`develop_custom.yaml` sets both variables, so a fork's builds follow the fork.
+
+- **Check for Updates** checks now and shows the version, date, size and recent
+  changes. When there is an update, **Install Firmware Upgrade** appears.
+- **Integrations → Automatic Update Check** sets the schedule: daily (default),
+  every 6 hours or disabled. The `extended2.cfg` setting is:
+
+  ```ini
+  [updates]
+  github_check: daily   # or: 6h, disabled
+  ```
+
+  A check also runs about two minutes after boot unless disabled. A failed
+  check is tried again within an hour.
+- The **Firmware Updates** status shows the installed build, the last check and
+  whether an update is available.
+- When a scheduled check first finds a version, the
+  [Apprise notifiers](notifications.md#apprise-notifiers) get one message.
+
+The release asset must be named `U1_<profile>_<version>_upgrade.bin` for the
+installed profile and have a SHA256 digest. A build made after the release
+asset was uploaded is reported as newer, not as an update.
+
+**Install Firmware Upgrade** refuses while a print is running or paused. If
+Klipper does not answer, it warns and continues.
+
+### What is sent to GitHub
+
+One `GET https://api.github.com/repos/<owner>/<repo>/releases/tags/<tag>` per
+check, with the `User-Agent` `u1-firmware-update-check` and no token. GitHub
+sees the printer's public IP address. The installed version, profile and serial
+number are not sent. Downloading an update fetches the asset from GitHub.
+
 ## MCU Firmware
 
 Stock firmware flashes the main MCU and every print head MCU on each

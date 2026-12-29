@@ -158,6 +158,15 @@ class AppriseNotifiers(unittest.TestCase):
         self.assertEqual(RECEIVED[0]["title"], "Test notification")
         self.assertEqual(self.run_helper("test", "phone")[0], 0)
 
+        # send skips the names that already got the message
+        del RECEIVED[:]
+        with mock.patch.dict(os.environ, {"APPRISE_TITLE": "Update",
+                                          "APPRISE_BODY": "2.0 is out"}):
+            code, out = self.run_helper("send", "broken")
+        self.assertEqual((code, out.strip()), (0, "Sent: phone"))
+        self.assertEqual([(m["title"], m["message"]) for m in RECEIVED],
+                         [("Update", "2.0 is out")])
+
 
 if __name__ == "__main__":
     unittest.main()

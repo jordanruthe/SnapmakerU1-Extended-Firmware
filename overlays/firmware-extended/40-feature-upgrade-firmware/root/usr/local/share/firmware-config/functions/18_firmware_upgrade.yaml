@@ -118,12 +118,38 @@ quick_actions:
             import hashlib
             import json
             import os
+            import socket
             import subprocess
             import sys
 
             LATEST_JSON = "/tmp/.firmware-upgrade-latest.json"
             DESC_JSON = "/tmp/.firmware-upgrade-latest-desc.json"
             BIN_FILE = "/userdata/firmware_upgrade.bin"
+            # Asked directly: with LAN security, Moonraker wants a login even locally
+            KLIPPY_SOCK = "/home/lava/printer_data/comms/klippy.sock"
+            RECHECK = "A newer build may have replaced it: check for updates again."
+
+            def printing():
+                try:
+                    with socket.socket(socket.AF_UNIX) as sock:
+                        sock.settimeout(5)
+                        sock.connect(KLIPPY_SOCK)
+                        sock.sendall(json.dumps({"id": 1, "method": "objects/query",
+                            "params": {"objects": {"print_stats": ["state"]}}}).encode() + b"\x03")
+                        reply = b""
+                        while not reply.endswith(b"\x03"):
+                            chunk = sock.recv(4096)
+                            if not chunk:
+                                break
+                            reply += chunk
+                    state = json.loads(reply.rstrip(b"\x03"))["result"]["status"]["print_stats"]["state"]
+                except (OSError, ValueError, KeyError, TypeError):
+                    print("WARNING: Cannot tell whether a print is running. Continuing.")
+                    return False
+                if state not in ("printing", "paused"):
+                    return False
+                print(f"ERROR: A print is {state}. Install the upgrade when it has finished.")
+                return True
 
             def main():
                 try:
@@ -132,7 +158,10 @@ quick_actions:
                     with open(DESC_JSON) as f:
                         desc = json.load(f)
                 except (FileNotFoundError, json.JSONDecodeError):
-                    print('ERROR: No pending firmware upgrade. Run "Check for Firmware Upgrade" first.')
+                    print('ERROR: No pending firmware upgrade. Check for updates first.')
+                    return 1
+
+                if printing():
                     return 1
 
                 bin_url = latest["data"]["url"]
@@ -146,13 +175,14 @@ quick_actions:
                 except FileNotFoundError:
                     pass
                 if subprocess.run(["curl", "-L", "-f", "--progress-bar", bin_url, "-o", tmp_file]).returncode != 0:
-                    print("ERROR: Failed to download firmware upgrade file.")
-                    os.remove(tmp_file)
+                    print(f"ERROR: Failed to download firmware upgrade file. {RECHECK}")
+                    if os.path.exists(tmp_file):
+                        os.remove(tmp_file)
                     return 1
 
                 actual_size = os.path.getsize(tmp_file)
                 if actual_size != expected_size:
-                    print(f"ERROR: Downloaded file size ({actual_size} bytes) does not match expected size ({expected_size} bytes).")
+                    print(f"ERROR: Downloaded file size ({actual_size} bytes) does not match expected size ({expected_size} bytes). {RECHECK}")
                     os.remove(tmp_file)
                     return 1
 
@@ -163,12 +193,17 @@ quick_actions:
                         digest.update(chunk)
                 actual_sha256 = digest.hexdigest()
                 if actual_sha256 != expected_sha256:
-                    print("ERROR: SHA256 mismatch.")
+                    print(f"ERROR: SHA256 mismatch. {RECHECK}")
                     print(f"  expected: {expected_sha256}")
                     print(f"  actual:   {actual_sha256}")
                     os.remove(tmp_file)
                     return 1
                 print("SHA256 verified.")
+
+                # a print may have started during the download
+                if printing():
+                    os.remove(tmp_file)
+                    return 1
 
                 os.replace(tmp_file, BIN_FILE)
                 for path in (LATEST_JSON, DESC_JSON):

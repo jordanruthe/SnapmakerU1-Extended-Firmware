@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-PackageHomePage: https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware
+# SPDX-FileCopyrightText: Copyright (c) 2026 @paxx12
+
+# Check shortly after boot, once the network and clock had time to come up.
+# If they did not, the hourly cron job tries again.
+
+case "$1" in
+    start|restart|reload)
+        [ -s /etc/FIRMWARE_RELEASE_TAG ] || exit 0
+        (sleep 120; /usr/local/sbin/github-update scheduled) > /dev/null 2>&1 &
+        ;;
+
+    stop)
+        ;;
+
+    *)
+        echo "Usage: $0 {start|stop|restart|reload}"
+        exit 1
+        ;;
+esac
+
+exit 0

@@ -88,6 +88,9 @@ jobs:
       run: ./dev.sh make firmware
 
     - name: Build extended profile
+      env:
+        FIRMWARE_SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
+        FIRMWARE_RELEASE_TAG: rolling-custom
       run: ./dev.sh make build PROFILE=extended OUTPUT_FILE=U1_extended_${{ env.GIT_VERSION }}_upgrade.bin
 
     - name: Generate release notes

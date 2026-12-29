@@ -35,6 +35,9 @@ Displays system information including:
 - Active firmware slot (A/B)
 - Device name
 
+Builds that follow a GitHub release also show the last update check and whether
+an update is available.
+
 ### Quick Links
 
 Dynamic links based on current settings:
@@ -63,7 +66,7 @@ Toggle settings directly from the web interface:
 | Cloud | None, OctoEverywhere | Enable Cloud-based remote access (Experimental) |
 | HTTPS | Disabled, Self-Signed, Manual Certificate, ACME | Serve the web interface over HTTPS, with optional client certificates (Experimental, [HTTPS](https.md)) |
 | Snapmaker Components | Filament Detection, Heated Bed Type, Filament Feeders, Touchscreen GUI (Experimental) | Select built-in Snapmaker hardware and UI components |
-| Integrations | Firmware Upgrade, AFC Lite via Fluidd/Mainsail, Spoolman Integration, Spoolman Tag Storage, PandaBreath / DragonBreath Chamber Heater | Optional accessory and service integrations |
+| Integrations | Automatic Update Check ([GitHub update checks](firmware_upgrade.md#github-update-checks)), Firmware Upgrade, AFC Lite via Fluidd/Mainsail, Spoolman Integration, Spoolman Tag Storage, PandaBreath / DragonBreath Chamber Heater | Optional accessory and service integrations |
 | Print Preferences | Force Bed Mesh Calibration, Object Processing for Adaptive Mesh, Force Timelapse | Print behavior preferences |
 | Tweaks | Max Speed, TMC AutoTune, TMC Reduced Current, RFID Reader Power (Slots 3 and 4) | Experimental Klipper tweaks ([tweaks](tweaks.md)) |
 | Troubleshooting | Faulty Toolhead Bypass | Temporary toolhead thermistor bypass so the remaining toolheads can still be used ([faulty_toolhead](faulty_toolhead.md)) |
@@ -123,6 +126,9 @@ Upgrade firmware using one of two methods:
 3. The file is uploaded and installed
 
 The system reboots automatically after a successful upgrade.
+
+Builds that follow a GitHub release also have **Check for Updates** under
+**Upgrades** ([GitHub update checks](firmware_upgrade.md#github-update-checks)).
 
 ## Configuration File (extended2.cfg)
 
