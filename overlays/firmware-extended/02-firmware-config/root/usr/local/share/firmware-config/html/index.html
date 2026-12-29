@@ -559,7 +559,7 @@
                     <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:4px;">${inp.label || inp.name}</label>
                     <input type="text" class="input" style="width:100%" id="cfi-${inp.name}" name="${inp.name}"
                         placeholder="${inp.placeholder || ''}"
-                        data-regex="${inp.regex || ''}"
+                        data-regex="${inp.regex || ''}"${inp.optional ? ' data-optional="1"' : ''}
                         oninput="validateConfirmInputs()">
                     <div id="cfe-${inp.name}" style="font-size:11px;color:var(--error);margin-top:3px;min-height:14px;"></div>
                 </div>`
@@ -575,10 +575,10 @@
                 const errEl = $('cfe-' + field.name);
                 const val = field.value.trim();
                 const rx = field.dataset.regex;
-                if (!val) {
+                if (!val && !field.dataset.optional) {
                     valid = false;
                     if (errEl) errEl.textContent = '';
-                } else if (rx && !new RegExp(rx).test(val)) {
+                } else if (val && rx && !new RegExp(rx).test(val)) {
                     valid = false;
                     if (errEl) errEl.textContent = 'Invalid format';
                 } else {

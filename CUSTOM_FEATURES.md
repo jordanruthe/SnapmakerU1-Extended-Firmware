@@ -21,3 +21,4 @@ both versions of it are kept.
 - Firmware upgrades skip MCUs that already run the new MCU firmware ([docs](docs/firmware_upgrade.md#mcu-firmware))
 - One `if` condition for firmware-config entries, with config checks and `any`/`all` ([docs](docs/development.md#firmware-config-functions))
 - LAN security: login or API key for the web interface and camera, localhost-only Moonraker/MQTT, key-only SSH, and Snapmaker cloud blocked ([docs](docs/lan_security.md))
+- Apprise notifiers added, removed and tested from firmware-config ([docs](docs/notifications.md#apprise-notifiers))

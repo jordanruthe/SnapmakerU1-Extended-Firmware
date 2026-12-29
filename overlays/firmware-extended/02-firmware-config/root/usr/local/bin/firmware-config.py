@@ -558,6 +558,10 @@ class FirmwareConfigHandler(SimpleHTTPRequestHandler):
                     continue
                 val = input_values.pop(name, "")
                 rx = inp.get("regex")
+                if not val and inp.get("optional"):
+                    # still set, so a same-named variable is not inherited
+                    valid_inputs[name] = ""
+                    continue
                 if not val or (rx and not re.match(rx, val)):
                     self.send_error(400, f"Invalid or missing input: {name}")
                     return

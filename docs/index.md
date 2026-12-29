@@ -78,7 +78,7 @@ Heavily expanded firmware with extensive features and customization:
 
 - [Monitoring](monitoring.md) - Integration with Prometheus, Home Assistant, DataDog, and other monitoring systems
 - [Push Notifications](notifications.md) - Print, progress and error notifications with camera snapshots and error codes via [ntfy](https://ntfy.sh), Gotify, [Pushover](https://pushover.net), Telegram, Discord, email or a webhook, configured in Firmware Config
-- Moonraker Apprise Notifications - Send print notifications to Discord, Telegram, Slack, and 90+ services ([custom notifiers](https://github.com/noon92/pushraker/blob/main/docs/guide.md#configuration-file))
+- Moonraker Apprise Notifications - Send print notifications to Discord, Telegram, Slack, and 90+ services ([set up in Firmware Config](notifications.md#apprise-notifiers))
 
 **Remote Access:**
 

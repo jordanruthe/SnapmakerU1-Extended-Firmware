@@ -29,6 +29,56 @@ change. It never sees stored tokens again.
 
 *Not enough filament by email*
 
+## Apprise notifiers
+
+[Firmware Config](firmware_config.md) can also add a Moonraker
+[notifier](https://moonraker.readthedocs.io/en/latest/configuration/#notifier)
+for any service
+[Apprise supports](https://appriseit.com/services/), without
+editing config files.
+
+Use Push Notifications (above) if it handles your service: it has camera
+snapshots, progress and filament notifications and editable templates. Use an
+Apprise notifier for other services, such as Slack, Matrix or Teams. It sends a
+line of text for print events. If you set up both for the same service, you get
+both messages.
+
+Open Firmware Config, then **Apprise Notifiers** under **Notifications**:
+
+- **Add or replace a notifier** asks for a name, an Apprise URL and the events.
+  The events are `started`, `paused`, `resumed`, `complete`, `error`,
+  `cancelled` or `*` for all of them. Left empty, you get `complete`, `error`,
+  `cancelled` and `paused`
+- **Remove a notifier** asks for the name
+- **Send Test Notification**, under the **Notifications** actions, sends a test
+  to every notifier added here and reports why one failed
+
+Adding and removing restart Moonraker, which does not stop a running print.
+After adding, a test is sent. If it fails, for example because the printer is
+offline, the notifier stays saved.
+
+A Klipper macro can send its own message through a notifier:
+
+```
+{action_call_remote_method("notify", name="phone", message="Filament changed")}
+```
+
+Services that act on the printer itself, such as `syslog://` and `dbus://`,
+and URL parameters that read local files, such as `template=` for Discord and
+Slack or `keyfile=`, are refused.
+
+### Where the URL is stored
+
+The notifiers are in `extended/moonraker/06_apprise_notifiers.cfg`. Notifiers
+you write by hand in other files are left alone and are not listed or tested
+here.
+
+The URL usually contains a password or token. It is written with every
+character escaped, so it is not readable at a glance, including in
+`moonraker.log` and `/server/notifiers/list`. This is not encryption: anyone who
+has the file, the log or access to the web interface can decode it.
+[Config backups](firmware_config.md) include the file, with the credentials.
+
 ## Known issues
 
 1. Bug (up to `pushraker` 0.4.7): If email is enabled as the only notification destination, the settings UI refuses to save.  

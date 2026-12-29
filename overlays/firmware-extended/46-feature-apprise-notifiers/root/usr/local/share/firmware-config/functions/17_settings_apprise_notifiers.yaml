@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-PackageHomePage: https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware
+# SPDX-FileCopyrightText: Copyright (c) 2026 @paxx12
+
+status:
+  apprise_notifiers:
+    title: Apprise Notifiers
+    items:
+      - label: Notifiers
+        cmd: /usr/local/sbin/apprise-notifiers list-line
+
+settings:
+  notifications:
+    label: Notifications
+    items:
+      apprise_notifiers:
+        label: Apprise Notifiers
+        description: Send print notifications from Moonraker to any service Apprise supports, such as Slack, Matrix or Teams. For templates and camera snapshots use Push Notifications.
+        get_cmd:
+          - echo
+          - manage
+        options:
+          manage:
+            label: Choose an action...
+            cmd:
+              - "true"
+          add:
+            label: Add or replace a notifier
+            confirm: "Enter the Apprise URL of your service (see https://appriseit.com/services/). A name already listed is replaced. Moonraker restarts to load the change, then a test notification is sent."
+            inputs:
+              - name: APPRISE_NAME
+                label: Name
+                placeholder: "phone"
+                regex: '^[A-Za-z0-9_-]{1,32}$'
+              - name: APPRISE_URL
+                label: Apprise URL
+                placeholder: "slack://TokenA/TokenB/TokenC"
+                regex: '^[A-Za-z0-9_]+://[^\r\n]+$'
+              - name: APPRISE_EVENTS
+                label: "Events: started, paused, resumed, complete, error, cancelled or *. Empty for complete, error, cancelled, paused"
+                placeholder: "complete, error, cancelled, paused"
+                regex: '^[A-Za-z*, ]*$'
+                optional: true
+            cmd:
+              - bash
+              - -c
+              - |
+                # Apprise needs about 50 MB: leave firmware-config's 64 MB cgroup, as extended-pkg does
+                . /usr/local/sbin/limits-helper.sh
+                limits_enter actions max >/dev/null
+                /usr/local/sbin/apprise-notifiers add || exit 1
+                unset APPRISE_URL
+                echo "Restarting Moonraker..."
+                /etc/init.d/S61moonraker restart
+                /usr/local/sbin/apprise-notifiers test "$APPRISE_NAME" ||
+                  echo "WARNING: $APPRISE_NAME is saved, but the test notification was not sent."
+          remove:
+            label: Remove a notifier
+            confirm: "Enter the name of the notifier to remove, as listed under Apprise Notifiers in the status section. Moonraker restarts to apply the change."
+            inputs:
+              - name: APPRISE_NAME
+                label: Name
+                placeholder: "phone"
+                regex: '^[A-Za-z0-9_-]{1,32}$'
+            cmd:
+              - bash
+              - -c
+              - |
+                /usr/local/sbin/apprise-notifiers remove || exit 1
+                echo "Restarting Moonraker..."
+                /etc/init.d/S61moonraker restart
+        default: manage
+
+actions:
+  notifications:
+    label: Notifications
+    items:
+      test-apprise-notifiers:
+        label: Send Test Notification
+        description: Send a test to every Apprise notifier added here.
+        if: /usr/local/sbin/apprise-notifiers configured
+        cmd:
+          - bash
+          - -c
+          - |
+            # Apprise needs about 50 MB: leave firmware-config's 64 MB cgroup, as extended-pkg does
+            . /usr/local/sbin/limits-helper.sh
+            limits_enter actions max >/dev/null
+            exec /usr/local/sbin/apprise-notifiers test
+        message: "Sending test notifications..."

@@ -1,0 +1,407 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-PackageHomePage: https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware
+# SPDX-FileCopyrightText: Copyright (c) 2026 @paxx12
+
+# Manage Moonraker [notifier] sections from firmware-config.
+#   apprise-notifiers list-line       names, services and events on one line
+#   apprise-notifiers configured      exit 0 when there is a notifier
+#   apprise-notifiers add             adds or replaces $APPRISE_NAME with
+#                                     $APPRISE_URL and $APPRISE_EVENTS
+#   apprise-notifiers remove          removes $APPRISE_NAME
+#   apprise-notifiers test [name]     sends a test to one or every notifier
+#
+# The URL holds credentials. It comes from the environment, and nothing here
+# prints it. Only CONFIG is written; notifiers in other files are left alone.
+
+import configparser
+import glob
+import logging
+import os
+import pwd
+import re
+import sys
+import tempfile
+import urllib.parse
+import warnings
+
+CONFIG_DIR = "/home/lava/printer_data/config"
+MAIN_CONFIG = CONFIG_DIR + "/moonraker.conf"
+CONFIG = CONFIG_DIR + "/extended/moonraker/06_apprise_notifiers.cfg"
+USER = "lava"  # Moonraker's user
+
+# moonraker/common.py JobEvent without "standby", which is never sent
+EVENTS = ("started", "paused", "resumed", "complete", "error", "cancelled")
+DEFAULT_EVENTS = ("complete", "error", "cancelled", "paused")
+
+# Jinja templates. Without event_args the notification comes from a Klipper
+# macro calling Moonraker's "notify" remote method.
+TITLE = "{'Printer message' if event_name == 'remote_action' else 'Print ' + event_name}"
+BODY = ("{event_args[1].filename if event_args else event_message}"
+        "{' - ' + event_args[1].message if event_args and event_name == 'error' else ''}")
+
+# Services that act on the printer itself instead of sending over the network
+LOCAL_SCHEMES = {"blink1", "dbus", "gio", "glib", "gnome", "kde", "macosx",
+                 "qt", "syslog", "windows"}
+# URL parameters naming a file that Apprise reads and may send
+FILE_PARAMS = ("keyfile", "subfile", "pgpkey", "pgppub", "pgpprv")
+TEMPLATE_FILE_SCHEMES = {"discord", "slack", "telegram", "tgram", "workflow",
+                         "workflows"}
+
+HEADER = [
+    "# Written by firmware-config (Notifications > Apprise Notifiers).",
+    "# The url holds credentials. It is escaped, not encrypted.",
+]
+SECTION = re.compile(r"^\[([^\]]+)\]")
+
+
+class Error(Exception):
+    """An error with a message that is safe to show"""
+
+
+def clean_lines(text):
+    """The lines as Moonraker's config parser reads them (confighelper.py)"""
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip()[0] in "#;":
+            continue
+        line = line.expandtabs(tabsize=4)
+        comment = re.search(r" +[#;]", line)
+        if comment:
+            line = line[:comment.start()]
+        yield re.sub(r" \\(#|;)", r" \1", line)
+
+
+def read_text(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        return ""
+    except (OSError, UnicodeDecodeError):
+        raise Error(f"cannot read {path}")
+
+
+def notifier_name(section):
+    parts = section.split(maxsplit=1)
+    return parts[1] if len(parts) == 2 and parts[0] == "notifier" else None
+
+
+def read_config():
+    """{name: options} of the notifiers in CONFIG"""
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        parser.read_string("\n".join(clean_lines(read_text(CONFIG))))
+    except configparser.Error:
+        # the parser's message quotes the line, which may hold the URL
+        raise Error(f"{CONFIG} has a syntax error. Fix or delete it in the "
+                    "config editor")
+    return {notifier_name(s): dict(parser[s]) for s in parser.sections()
+            if notifier_name(s)}
+
+
+def other_notifiers(path=None, seen=None):
+    """{name: file} of notifiers outside CONFIG, following includes"""
+    path = path or MAIN_CONFIG
+    seen = set() if seen is None else seen
+    found = {}
+    real = os.path.realpath(path)
+    if real in seen or real == os.path.realpath(CONFIG):
+        return found
+    seen.add(real)
+    for line in clean_lines(read_text(path)):
+        match = re.match(r"\s*\[([^\]]+)\]", line)
+        if not match:
+            continue
+        section = match.group(1)
+        if section.startswith("include "):
+            pattern = os.path.join(os.path.dirname(path), section[8:].strip())
+            for included in sorted(glob.glob(pattern)):
+                found.update(other_notifiers(included, seen))
+        elif notifier_name(section):
+            found[notifier_name(section)] = path
+    return found
+
+
+def split_blocks():
+    """CONFIG as [(notifier name or None, lines)], to rewrite one section and
+    keep the rest as it is"""
+    blocks = [(None, [])]
+    for line in read_text(CONFIG).splitlines():
+        match = SECTION.match(line)
+        if match:
+            blocks.append((notifier_name(match.group(1)), []))
+        blocks[-1][1].append(line)
+    return blocks
+
+
+def write_blocks(blocks):
+    """Replace CONFIG atomically with mode 0600, or delete it when only
+    comments are left"""
+    lines = [line for _, block in blocks for line in block]
+    if not any(True for _ in clean_lines("\n".join(lines))):
+        if os.path.exists(CONFIG):
+            os.unlink(CONFIG)
+        return
+    os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+    # mkstemp creates the file with mode 0600
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(CONFIG), suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines).rstrip("\n") + "\n")
+        os.replace(tmp, CONFIG)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def encode_url(url):
+    """The URL as a Jinja string literal with every character escaped.
+
+    Moonraker renders `url` as a template and strips comments from the line,
+    and logs its config to moonraker.log. Escaped, any character comes back
+    unchanged and the credentials are not readable in passing."""
+    return "{'" + "".join(
+        f"\\x{ord(c):02x}" if ord(c) < 0x100 else f"\\U{ord(c):08x}"
+        for c in url) + "'}"
+
+
+def render_url(value):
+    """What Moonraker gets from a `url` value"""
+    from jinja2.sandbox import SandboxedEnvironment
+    try:
+        env = SandboxedEnvironment("{%", "%}", "{", "}")
+        return env.from_string(value.strip()).render().strip()
+    except Exception:
+        raise Error("the url template cannot be rendered here")
+
+
+def scheme(url):
+    match = re.match(r"(\w+)://", url)
+    return match.group(1).lower() if match else "unknown"
+
+
+def service(options):
+    try:
+        return scheme(render_url(options.get("url", "")))
+    except Exception:
+        return "unknown"
+
+
+class Capture(logging.Handler):
+    """Keeps Apprise's warnings, which say why a send failed"""
+
+    def __init__(self):
+        super().__init__(logging.WARNING)
+        self.messages = []
+
+    def emit(self, record):
+        self.messages.append(record.getMessage())
+
+
+def capture_logs():
+    """Keep every Apprise log line off the output: they can quote the URL"""
+    warnings.simplefilter("ignore")
+    handler = Capture()
+    logger = logging.getLogger("apprise")
+    logger.handlers = [handler]
+    logger.setLevel(logging.WARNING)
+    logger.propagate = False
+    logging.getLogger().handlers = [logging.NullHandler()]
+    return handler
+
+
+def redact(message, url):
+    """Remove the URL and anything taken from it from a log message"""
+    message = re.sub(r"\S+://\S*", "[url]", message)
+    parts = set()
+    for text in (url, urllib.parse.unquote(url)):
+        rest = text.split("://", 1)[-1]
+        parts.update(re.split(r"[/:@?&=#,;|+\s]+", rest))
+    for part in sorted(parts, key=len, reverse=True):
+        if len(part) >= 3:
+            message = re.sub(re.escape(part), "[redacted]", message,
+                             flags=re.IGNORECASE)
+    # tokens Apprise derived from the URL
+    message = re.sub(r"(?=[\w.~-]*\d)[\w.~-]{20,}", "[redacted]", message)
+    return " ".join(message.split())[:200]
+
+
+def load_apprise(url):
+    """An Apprise object for one URL, added the way Moonraker adds it"""
+    decoded = urllib.parse.unquote(url).lower()
+    if scheme(url) in LOCAL_SCHEMES:
+        raise Error(f"{scheme(url)}:// acts on the printer itself and is not allowed")
+    if re.search(r"[?&]\s*(%s)\s*=" % "|".join(FILE_PARAMS), decoded):
+        raise Error("URL parameters that read local files are not allowed: "
+                    + ", ".join(FILE_PARAMS))
+
+    import apprise
+    asset = apprise.AppriseAsset(storage_mode=apprise.PersistentStoreMode.MEMORY)
+    obj = apprise.Apprise(asset=asset)
+    try:
+        added = obj.add(url)
+    except Exception:
+        added = False
+    if not added or len(obj) != 1:
+        raise Error("Apprise does not accept this URL. Check the format for "
+                    "your service, and give one URL per notifier")
+    plugin = obj[0]
+    protocols = set()
+    for attr in ("protocol", "secure_protocol"):
+        value = getattr(plugin, attr, None) or ()
+        protocols.update([value] if isinstance(value, str) else value)
+    if protocols & LOCAL_SCHEMES:
+        raise Error("this service acts on the printer itself and is not allowed")
+    if protocols & TEMPLATE_FILE_SCHEMES and re.search(r"[?&]\s*template\s*=", decoded):
+        raise Error("the template= parameter reads a local file and is not allowed")
+    return obj
+
+
+def send_test(name, options, logs):
+    """None when sent, else why not"""
+    url = ""
+    try:
+        url = render_url(options.get("url", ""))
+        obj = load_apprise(url)
+        del logs.messages[:]
+        if obj.notify(title="Test notification",
+                      body=f"Test from your printer for notifier {name}"):
+            return None
+    except Error as e:
+        return str(e)
+    except Exception as e:
+        return f"{type(e).__name__} while sending"
+    reasons = dict.fromkeys(redact(m, url) for m in logs.messages)
+    return " ".join(list(reasons)[:3]) or "the service did not accept it"
+
+
+def parse_events(raw):
+    events = [e for e in re.split(r"[,\s]+", raw.lower()) if e]
+    if not events:
+        return list(DEFAULT_EVENTS)
+    if "*" in events:
+        return ["*"]
+    if any(e not in EVENTS for e in events):
+        raise Error("unknown event. Use " + ", ".join(EVENTS) + " or *")
+    return list(dict.fromkeys(events))
+
+
+def input_name():
+    name = os.environ.get("APPRISE_NAME", "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", name):
+        raise Error("the name must be 1 to 32 letters, digits, - or _")
+    return name
+
+
+def cmd_add():
+    name = input_name()
+    url = os.environ.get("APPRISE_URL", "").strip()
+    if not url:
+        raise Error("no URL given")
+    if not url.isprintable():
+        raise Error("the URL must be one line of plain text")
+    if not re.match(r"\w+://", url):
+        raise Error("the URL must start with a service name and ://")
+    events = parse_events(os.environ.get("APPRISE_EVENTS", ""))
+    others = other_notifiers()
+    if name in others:
+        raise Error(f"[notifier {name}] is already defined in {others[name]}. "
+                    "Use another name")
+    capture_logs()
+    load_apprise(url)
+
+    replaced = name in read_config()
+    block = [f"[notifier {name}]", f"url: {encode_url(url)}",
+             f"events: {', '.join(events)}", f"title: {TITLE}",
+             f"body: {BODY}", ""]
+    blocks = split_blocks()
+    if not any(line.strip() for _, b in blocks for line in b):
+        blocks = [(None, HEADER + [""])]
+    at = next((i for i, (n, _) in enumerate(blocks) if n == name), None)
+    if at is None:
+        if blocks[-1][1] and blocks[-1][1][-1].strip():
+            blocks[-1][1].append("")
+        blocks.append((name, block))
+    else:
+        blocks[at] = (name, block)
+    write_blocks(blocks)
+    print(f"{'Replaced' if replaced else 'Added'} notifier {name} "
+          f"({scheme(url)}) for: {', '.join(events)}")
+
+
+def cmd_remove():
+    name = input_name()
+    if name not in read_config():
+        raise Error(f"no notifier {name} here. Notifiers written by hand in "
+                    "other files are not managed by firmware-config")
+    blocks = [(n, b) for n, b in split_blocks() if n != name]
+    write_blocks(blocks)
+    print(f"Removed notifier {name}")
+
+
+def cmd_test(name=None):
+    notifiers = read_config()
+    if name:
+        notifiers = {n: o for n, o in notifiers.items() if n == name}
+    if not notifiers:
+        raise Error("no notifier to test")
+    logs = capture_logs()
+    failed = 0
+    for n, options in notifiers.items():
+        print(f"Sending a test to {n} ({service(options)})...", flush=True)
+        reason = send_test(n, options, logs)
+        if reason:
+            failed += 1
+            print(f"FAILED: {n}: {reason}", flush=True)
+        else:
+            print(f"Sent: {n}", flush=True)
+    return 1 if failed else 0
+
+
+def cmd_list_line():
+    print("; ".join(
+        f"{name} ({service(o)}): {o.get('events', 'no events')}"
+        for name, o in read_config().items()) or "none")
+
+
+def drop_privileges():
+    """firmware-config runs as root; the config belongs to Moonraker's user,
+    who can edit it, so read and render it as that user"""
+    if os.geteuid() != 0:
+        return
+    user = pwd.getpwnam(USER)
+    os.setgroups([])
+    os.setgid(user.pw_gid)
+    os.setuid(user.pw_uid)
+    os.environ["HOME"] = user.pw_dir
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else ""
+    try:
+        drop_privileges()
+        if cmd == "list-line":
+            cmd_list_line()
+        elif cmd == "configured":
+            return 0 if read_config() else 1
+        elif cmd == "add":
+            cmd_add()
+        elif cmd == "remove":
+            cmd_remove()
+        elif cmd == "test":
+            return cmd_test(argv[2] if len(argv) > 2 else None)
+        else:
+            raise Error("usage: apprise-notifiers "
+                        "{list-line|configured|add|remove|test [name]}")
+    except Error as e:
+        print(f"ERROR: {e}")
+        return 1
+    except Exception as e:
+        # no traceback: it could quote the URL
+        print(f"ERROR: {type(e).__name__}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

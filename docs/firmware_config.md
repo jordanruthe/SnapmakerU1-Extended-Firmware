@@ -105,7 +105,7 @@ Available actions:
 
 ### Backup
 
-- **Download Config Backup** - Download the `printer_data/config` folder (Klipper and Moonraker config, `extended/` settings) and the Moonraker database (web interface settings, login users, print history) as a `.tgz` archive. It includes HTTPS private keys, ACME/DNS credentials and web login users if present, so keep it private.
+- **Download Config Backup** - Download the `printer_data/config` folder (Klipper and Moonraker config, `extended/` settings) and the Moonraker database (web interface settings, login users, print history) as a `.tgz` archive. It includes HTTPS private keys, ACME/DNS credentials, web login users and Apprise notifier URLs if present, so keep it private.
 - **Restore Config Backup** - Upload a backup to replace `printer_data/config`, and `printer_data/database` if the backup has one. Klipper and Moonraker are stopped during the restore. The replaced folders are kept as `config.pre-restore-<date>` and `database.pre-restore-<date>`. Only archives with top-level `config/` (containing `printer.cfg`) and optionally `database/` folders are accepted, such as one made with `tar czf backup.tgz -C /home/lava/printer_data config database`.
 
 ### Firmware Upgrade
